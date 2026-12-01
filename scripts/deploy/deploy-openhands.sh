@@ -30,16 +30,21 @@ oh_volume_create() { # USER KEY
 
 # One-time move from the old single-container layout: the agent's workspace
 # lived in the container's writable layer (lost on every recreate) and the
-# container itself published the port that the "net" holder now owns.
+# container itself published the port that the "net" holder now owns. Some
+# instances never created a workspace; there is nothing to copy then.
 migrate_legacy_layout() {
-  local user="$1" c="${ONES_PREFIX}-openhands-$1" v="${ONES_PREFIX}-openhands-$1-workspace"
+  local user="$1" c="${ONES_PREFIX}-openhands-$1" v="${ONES_PREFIX}-openhands-$1-workspace" has_ws=false
   docker container inspect "${c}" >/dev/null 2>&1 || return 0
   docker container inspect "${c}.net" >/dev/null 2>&1 && return 0
-  if oh_volume_create "${user}" workspace; then
+  if [[ "$(docker inspect -f '{{.State.Running}}' "${c}")" == true ]]; then
+    if docker exec "${c}" test -d /home/openhands/workspace; then has_ws=true; fi
+  elif docker cp "${c}:/home/openhands/workspace" - >/dev/null 2>&1; then
+    has_ws=true
+  fi
+  if [[ "${has_ws}" == true ]] && oh_volume_create "${user}" workspace; then
     log "OpenHands ${user}: moving /home/openhands/workspace from the container into volume ${v}"
     if ! docker cp "${c}:/home/openhands/workspace" - \
-      | docker run --rm -i --network none -v "${v}:/dst" "${HELPER_IMAGE}" \
-          sh -c 'tar -x -C /dst --strip-components=1 && chown 10001:10001 /dst'; then
+      | docker run --rm -i --network none -v "${v}:/dst" "${HELPER_IMAGE}" tar -x -C /dst --strip-components=1; then
       docker volume rm "${v}" >/dev/null 2>&1 || true
       die "OpenHands ${user}: workspace migration failed; the old container is untouched."
     fi
@@ -49,10 +54,12 @@ migrate_legacy_layout() {
   docker rm "${c}" >/dev/null
 }
 
-# The daemon runs as uid 10001 and mounts its data volume with nocopy.
-prepare_docker_volume() {
-  local v="${ONES_PREFIX}-openhands-$1-docker"
-  oh_volume_create "$1" docker || true
+# Volumes whose root must belong to the agent (uid 10001): the image has no
+# /home/openhands/workspace, so Compose would create that volume root-owned,
+# and the Docker sidecar mounts its data volume with nocopy.
+prepare_agent_volume() { # USER KEY
+  local v="${ONES_PREFIX}-openhands-$1-$2"
+  oh_volume_create "$1" "$2" || true
   docker run --rm --network none -v "${v}:/v" "${HELPER_IMAGE}" chown 10001:10001 /v
 }
 
@@ -112,7 +119,8 @@ main() {
     idx="$(oh_user_index "${user}")"
     render_user "${user}" "${idx}"
     migrate_legacy_layout "${user}"
-    if is_true "${OPENHANDS_DOCKER}"; then prepare_docker_volume "${user}"; fi
+    prepare_agent_volume "${user}" workspace
+    if is_true "${OPENHANDS_DOCKER}"; then prepare_agent_volume "${user}" docker; fi
     oh_compose "${user}" up -d --remove-orphans
     active+="${user} "
   done < <(oh_users)
