@@ -10,7 +10,7 @@
 | Allowlisted web client | use Gitea / OpenHands normally | anything else |
 | Other Internet clients | ACME challenge, `/.1s/healthz`, HTTP→HTTPS redirect | see any application page (403) or Git-over-SSH (dropped) |
 | CI job (runner) | its own rootless Docker daemon, outbound Internet, Gitea HTTPS | the host Docker daemon, other runners, private networks, host services, cloud metadata |
-| OpenHands agent | its own container, outbound Internet | sudo, the Docker socket, other users' instances, Gitea (unless allowed), private networks, host services |
+| OpenHands agent | its own container, its own rootless Docker daemon (`OPENHANDS_DOCKER`), outbound Internet | sudo, the host Docker daemon, other users' instances, Gitea (unless allowed), private networks, host services, cloud metadata |
 
 **Important:** a deployment necessarily runs code from your repository as
 root, so whoever can push to `main` and approve the `production` environment
@@ -64,7 +64,16 @@ can do, not what a merged commit can do.
   container, while it is still far narrower than `--privileged` or socket
   mounting. For hostile workloads, use Sysbox or one VM per runner.
 - OpenHands: one container per user, unprivileged user, `cap_drop: ALL`,
-  `no-new-privileges`, private network, egress filter.
+  `no-new-privileges`, private network, egress filter. With
+  `OPENHANDS_DOCKER=true` each user also gets a rootless Docker sidecar with
+  the same relaxations as the runners (`compose/openhands/compose.docker.yml`).
+  Only the sidecar is relaxed; the agent container stays hardened. The agent
+  controls that daemon fully, which means root inside a user namespace mapped
+  to uid 10001 and subordinate ids 100000-165535 on the host. It never has
+  the host daemon. The daemon listens only on a unix socket in a tmpfs that
+  only the agent and the daemon share. All users (and the runners) use the
+  same host uid ranges. Separation between users relies on namespaces, as it
+  already does for the agent containers, which all run as uid 10001.
 - Every container has CPU, memory and PID limits and log rotation.
 
 ## Secrets
@@ -88,6 +97,9 @@ can do, not what a merged commit can do.
   yourself.
 - Containers are not VMs. Kernel vulnerabilities can cross container boundaries.
   For untrusted CI or agent users, use VM-based isolation.
+- OpenHands Docker sidecars run with unconfined seccomp, like the runners. This
+  is a wider kernel attack surface than the agent container alone. Set
+  `OPENHANDS_DOCKER=false` if agents do not need Docker.
 - Agent Canvas has no user accounts. Anyone with a user's API key and an
   allowlisted IP is that user.
 - Agent Canvas 1.33.0 leaves its API unauthenticated when only

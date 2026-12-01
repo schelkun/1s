@@ -52,8 +52,9 @@ cmd_openhands() {
       [[ -n "${u}" && "${3:-}" == --yes ]] || die "usage: 1s openhands purge-user <user> --yes"
       [[ "${u}" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "Invalid user name"
       if oh_users | awk '{print $1}' | grep -qxF -- "${u}"; then die "${u} is still in OPENHANDS_USERS; remove it and deploy first."; fi
-      docker rm -f "${ONES_PREFIX}-openhands-${u}" >/dev/null 2>&1 || true
-      docker volume rm "${ONES_PREFIX}-openhands-${u}-data" "${ONES_PREFIX}-openhands-${u}-projects" >/dev/null 2>&1 || true
+      local c="${ONES_PREFIX}-openhands-${u}" v
+      docker rm -f "${c}.docker" "${c}" "${c}.net" >/dev/null 2>&1 || true
+      for v in data workspace projects docker docker-run; do docker volume rm "${c}-${v}" >/dev/null 2>&1 || true; done
       docker network rm "${ONES_PREFIX}-openhands-${u}" >/dev/null 2>&1 || true
       rm -rf -- "${ONES_ETC}/runtime/openhands/${u:?}"
       if [[ -f "${OH_USERS_MAP}" ]]; then sed -i "/^${u} /d" "${OH_USERS_MAP}"; fi

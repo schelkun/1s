@@ -1,0 +1,70 @@
+# OPENHANDS_DOCKER=true: a private, rootless Docker daemon for the agent.
+#
+# The daemon runs in its own sidecar container ("docker"), never in the agent
+# container and never on the host socket. The agent container stays hardened
+# (see compose.hardened.yml) and only talks to the sidecar's unix socket.
+#
+# Sidecar isolation is the same as the rootless Gitea runners
+# (compose/gitea-runners/compose.rootless.yml): no --privileged, no added
+# capabilities, but seccomp/systempaths unconfined and an AppArmor profile that
+# allows user namespaces, because rootlesskit needs them.
+#
+# The daemon runs as uid 10001 (the agent's uid, see dind/passwd), so root in
+# the agent's containers maps to the agent's own user: files they write into
+# bind-mounted workspaces stay owned by the agent. Workspace and /projects are
+# mounted at the same paths as in the agent container, so
+# `docker run -v "$PWD":/src ...` works from any working directory there.
+services:
+  canvas:
+    environment:
+      DOCKER_HOST: unix:///run/1s-docker/docker.sock
+    volumes:
+      - docker-run:/run/1s-docker
+
+  docker:
+    image: ${OPENHANDS_DOCKER_IMAGE:?}
+    container_name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}.docker
+    restart: unless-stopped
+    network_mode: service:net
+    depends_on: [net]
+    user: "10001:10001"
+    # Explicit command: only the unix socket (the image's entrypoint would
+    # also open an unauthenticated TCP listener on 2375 without TLS). Group 0
+    # inside the user namespace is gid 10001 outside, i.e. the agent.
+    command: ["dockerd", "--host=unix:///run/user/10001/docker.sock", "--group=0"]
+    environment:
+      DOCKER_HOST: unix:///run/user/10001/docker.sock
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    security_opt:
+      - seccomp=unconfined
+      - systempaths=unconfined
+      - apparmor=${OPENHANDS_DOCKER_APPARMOR_PROFILE:-1s-rootless-dind}
+    tmpfs:
+      - /home/rootless:uid=10001,gid=10001,mode=0700
+    volumes:
+      - ./dind/passwd:/etc/passwd:ro
+      - ./dind/group:/etc/group:ro
+      - ./dind/subid:/etc/subuid:ro
+      - ./dind/subid:/etc/subgid:ro
+      - docker-run:/run/user/10001
+      # Pre-created and chowned to 10001 by deploy-openhands.sh; nocopy keeps
+      # that ownership (the image's copy-up would reset it).
+      - {type: volume, source: docker, target: /home/rootless/.local/share/docker, volume: {nocopy: true}}
+      - workspace:/home/openhands/workspace
+      - projects:/projects
+    cpus: ${OPENHANDS_DOCKER_CPUS:-2}
+    mem_limit: ${OPENHANDS_DOCKER_MEMORY:-4g}
+    pids_limit: ${OPENHANDS_DOCKER_PIDS_LIMIT:-4096}
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+
+volumes:
+  docker:
+    name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}-docker
+  # Socket directory shared by the agent and the daemon. tmpfs, so a stale
+  # pid file or socket never survives a restart.
+  docker-run:
+    name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}-docker-run
+    driver_opts: {type: tmpfs, device: tmpfs, o: "uid=10001,gid=10001,mode=0700"}

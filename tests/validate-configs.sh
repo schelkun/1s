@@ -41,6 +41,8 @@ RUNNER_NAME=validate-runner-1
 RUNNER_SUBNET=10.203.1.0/24
 RUNNER_RUNTIME_DIR=${TMP}/runner
 OPENHANDS_IMAGE=${OPENHANDS_IMAGE}
+OPENHANDS_DOCKER_IMAGE=${OPENHANDS_DOCKER_IMAGE}
+HELPER_IMAGE=${HELPER_IMAGE}
 OH_USER=alice
 OH_LOCAL_PORT=28001
 OH_SUBNET=10.204.1.0/24
@@ -57,6 +59,7 @@ assert_ok "runner compose (rootless)"   cc gitea-runners -f "${C}/gitea-runners/
 assert_ok "runner compose (privileged)" cc gitea-runners -f "${C}/gitea-runners/compose.yml" -f "${C}/gitea-runners/compose.privileged.yml"
 assert_ok "openhands compose (hardened)" cc openhands -f "${C}/openhands/compose.yml" -f "${C}/openhands/compose.hardened.yml"
 assert_ok "openhands compose (sudo)"    cc openhands -f "${C}/openhands/compose.yml" -f "${C}/openhands/compose.sudo.yml"
+assert_ok "openhands compose (docker)"  cc openhands -f "${C}/openhands/compose.yml" -f "${C}/openhands/compose.hardened.yml" -f "${C}/openhands/compose.docker.yml"
 
 # Security properties of the rendered compose models.
 model() { docker compose --project-directory "${C}/$1" --env-file "${TMP}/compose.env" "${@:2}" config --format json; }
@@ -67,8 +70,18 @@ assert_eq "no docker socket in runner" "0" "$(jq -r '[.services.runner.volumes[]
 m="$(model openhands -f "${C}/openhands/compose.yml" -f "${C}/openhands/compose.hardened.yml")"
 assert_eq "openhands drops all caps" '["ALL"]' "$(jq -c '.services.canvas.cap_drop' <<<"${m}")"
 assert_eq "openhands no-new-privileges" "true" "$(jq -r '[.services.canvas.security_opt[] | select(startswith("no-new-privileges"))] | length > 0' <<<"${m}")"
-assert_eq "openhands bound to loopback" "127.0.0.1" "$(jq -r '.services.canvas.ports[0].host_ip' <<<"${m}")"
+assert_eq "openhands bound to loopback" "127.0.0.1" "$(jq -r '.services.net.ports[0].host_ip' <<<"${m}")"
+assert_eq "openhands joins the net holder" "service:net" "$(jq -r '.services.canvas.network_mode' <<<"${m}")"
 assert_eq "no docker socket in openhands" "0" "$(jq -r '[.services.canvas.volumes[]? | select(.source // "" | test("docker.sock"))] | length' <<<"${m}")"
+assert_eq "openhands workspace on a volume" "volume" "$(jq -r '.services.canvas.volumes[] | select(.target == "/home/openhands/workspace") | .type' <<<"${m}")"
+m="$(model openhands -f "${C}/openhands/compose.yml" -f "${C}/openhands/compose.hardened.yml" -f "${C}/openhands/compose.docker.yml")"
+assert_eq "openhands+docker: agent still drops all caps" '["ALL"]' "$(jq -c '.services.canvas.cap_drop' <<<"${m}")"
+assert_eq "openhands+docker: agent no-new-privileges" "true" "$(jq -r '[.services.canvas.security_opt[] | select(startswith("no-new-privileges"))] | length > 0' <<<"${m}")"
+assert_eq "openhands+docker: sidecar not privileged" "false" "$(jq -r '.services.docker.privileged // false' <<<"${m}")"
+assert_eq "openhands+docker: sidecar adds no caps" "0" "$(jq -r '.services.docker.cap_add // [] | length' <<<"${m}")"
+assert_eq "openhands+docker: sidecar runs as the agent uid" "10001:10001" "$(jq -r '.services.docker.user' <<<"${m}")"
+assert_eq "openhands+docker: no host docker socket" "0" "$(jq -r '[.services[].volumes[]? | select(.type == "bind" and (.source // "" | test("docker.sock")))] | length' <<<"${m}")"
+assert_eq "openhands+docker: daemon on unix socket only" "0" "$(jq -r '[.services.docker.command[] | select(test("tcp://"))] | length' <<<"${m}")"
 m="$(model gitea -f "${C}/gitea/compose.yml")"
 assert_eq "gitea http on loopback" "127.0.0.1" "$(jq -r '.services.gitea.ports[] | select(.target == 3000) | .host_ip' <<<"${m}")"
 assert_eq "gitea ssh on explicit IP" "${GITEA_SSH_BIND_IP}" "$(jq -r '.services.gitea.ports[] | select(.target == 2222) | .host_ip' <<<"${m}")"

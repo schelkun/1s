@@ -5,15 +5,41 @@
 # encryption key and resource limits. Nginx publishes it on
 # https://OPENHANDS_DOMAIN:<port>; the container only listens on 127.0.0.1.
 #
-# Combine with compose.hardened.yml (default) or compose.sudo.yml.
+# Combine with compose.hardened.yml (default) or compose.sudo.yml, plus
+# compose.docker.yml when OPENHANDS_DOCKER=true.
+#
+# Pod layout: "net" only holds the network namespace and the published port.
+# The agent (and the optional Docker sidecar) join it, so either one can
+# restart without breaking the other's networking, and ports published by
+# the agent's own containers are reachable on localhost.
 name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}
 
 services:
+  net:
+    image: ${HELPER_IMAGE:?}
+    container_name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}.net
+    hostname: openhands-${OH_USER:?}
+    restart: unless-stopped
+    command: ["sleep", "infinity"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${OH_LOCAL_PORT:?}:8000"
+    networks: [agent]
+    mem_limit: 32m
+    pids_limit: 16
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "2"}
+
   canvas:
     image: ${OPENHANDS_IMAGE:?}
     container_name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}
-    hostname: openhands-${OH_USER:?}
     restart: unless-stopped
+    network_mode: service:net
+    depends_on: [net]
     # OH_SESSION_API_KEYS_0 and OH_SECRET_KEY. NOTE: upstream documents
     # LOCAL_BACKEND_API_KEY, but in agent-canvas 1.33.0 that variable alone
     # leaves the Agent Server API unauthenticated. We set the session key
@@ -23,12 +49,11 @@ services:
       AGENT_CANVAS_DISABLE_TELEMETRY: "1"
       AGENT_CANVAS_ALLOW_LAN_SESSION_KEY: "false"
       LOG_JSON: "true"
-    ports:
-      - "127.0.0.1:${OH_LOCAL_PORT:?}:8000"
     volumes:
       - data:/home/openhands/.openhands
+      # Conversation working trees (/home/openhands/workspace/project/<id>).
+      - workspace:/home/openhands/workspace
       - projects:/projects
-    networks: [agent]
     cpus: ${OPENHANDS_CPUS:-2}
     mem_limit: ${OPENHANDS_MEMORY:-4g}
     pids_limit: ${OPENHANDS_PIDS_LIMIT:-2048}
@@ -53,5 +78,7 @@ networks:
 volumes:
   data:
     name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}-data
+  workspace:
+    name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}-workspace
   projects:
     name: ${ONES_PREFIX:-1s}-openhands-${OH_USER:?}-projects

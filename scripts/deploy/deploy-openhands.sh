@@ -13,9 +13,57 @@ RT_BASE="${RUNTIME_DIR}/openhands"
 
 oh_compose() { # oh_compose USER ARGS...
   local user="$1"; shift
-  local overlay="${ONES_ROOT}/compose/openhands/compose.hardened.yml"
-  is_true "${OPENHANDS_AGENT_SUDO}" && overlay="${ONES_ROOT}/compose/openhands/compose.sudo.yml"
-  compose_cmd "${ONES_ROOT}/compose/openhands" "${RT_BASE}/${user}/compose.env" "${overlay}" -- "$@"
+  local d="${ONES_ROOT}/compose/openhands" overlays=()
+  if is_true "${OPENHANDS_AGENT_SUDO}"; then overlays+=("${d}/compose.sudo.yml"); else overlays+=("${d}/compose.hardened.yml"); fi
+  is_true "${OPENHANDS_DOCKER}" && overlays+=("${d}/compose.docker.yml")
+  compose_cmd "${d}" "${RT_BASE}/${user}/compose.env" "${overlays[@]}" -- "$@"
+}
+
+# Create a named volume the way Compose would (so it does not warn about a
+# volume it did not create). Returns 1 when the volume already exists.
+oh_volume_create() { # USER KEY
+  local project="${ONES_PREFIX}-openhands-$1" v="${ONES_PREFIX}-openhands-$1-$2"
+  docker volume inspect "${v}" >/dev/null 2>&1 && return 1
+  docker volume create --label "com.docker.compose.project=${project}" \
+    --label "com.docker.compose.volume=$2" "${v}" >/dev/null
+}
+
+# One-time move from the old single-container layout: the agent's workspace
+# lived in the container's writable layer (lost on every recreate) and the
+# container itself published the port that the "net" holder now owns.
+migrate_legacy_layout() {
+  local user="$1" c="${ONES_PREFIX}-openhands-$1" v="${ONES_PREFIX}-openhands-$1-workspace"
+  docker container inspect "${c}" >/dev/null 2>&1 || return 0
+  docker container inspect "${c}.net" >/dev/null 2>&1 && return 0
+  if oh_volume_create "${user}" workspace; then
+    log "OpenHands ${user}: moving /home/openhands/workspace from the container into volume ${v}"
+    if ! docker cp "${c}:/home/openhands/workspace" - \
+      | docker run --rm -i --network none -v "${v}:/dst" "${HELPER_IMAGE}" \
+          sh -c 'tar -x -C /dst --strip-components=1 && chown 10001:10001 /dst'; then
+      docker volume rm "${v}" >/dev/null 2>&1 || true
+      die "OpenHands ${user}: workspace migration failed; the old container is untouched."
+    fi
+  fi
+  log "OpenHands ${user}: replacing the old container with the pod layout"
+  docker stop -t 60 "${c}" >/dev/null
+  docker rm "${c}" >/dev/null
+}
+
+# The daemon runs as uid 10001 and mounts its data volume with nocopy.
+prepare_docker_volume() {
+  local v="${ONES_PREFIX}-openhands-$1-docker"
+  oh_volume_create "$1" docker || true
+  docker run --rm --network none -v "${v}:/v" "${HELPER_IMAGE}" chown 10001:10001 /v
+}
+
+wait_docker() { # USER
+  local c="${ONES_PREFIX}-openhands-$1" i
+  for ((i = 0; i < 60; i++)); do
+    docker exec "${c}" docker version >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  docker logs --tail 30 "${c}.docker" >&2 2>&1 || true
+  die "OpenHands $1: the agent cannot reach its Docker daemon (${c}.docker)."
 }
 
 render_user() {
@@ -25,7 +73,9 @@ render_user() {
   # shellcheck disable=SC2034
   { OH_USER="${user}"; OH_LOCAL_PORT="$(oh_local_port "${idx}")"; OH_SUBNET="$(oh_subnet "${idx}")"; OH_RUNTIME_DIR="${dir}"; }
   write_env "${dir}/compose.env" 0600 ONES_PREFIX OH_USER OH_LOCAL_PORT OH_SUBNET OH_RUNTIME_DIR \
-    OPENHANDS_IMAGE OPENHANDS_CPUS OPENHANDS_MEMORY OPENHANDS_PIDS_LIMIT
+    HELPER_IMAGE OPENHANDS_IMAGE OPENHANDS_CPUS OPENHANDS_MEMORY OPENHANDS_PIDS_LIMIT \
+    OPENHANDS_DOCKER_IMAGE OPENHANDS_DOCKER_CPUS OPENHANDS_DOCKER_MEMORY OPENHANDS_DOCKER_PIDS_LIMIT \
+    OPENHANDS_DOCKER_APPARMOR_PROFILE
   write_kv "${dir}/canvas.env" 0600 \
     "OH_SESSION_API_KEYS_0=$(oh_user_api_key "${user}")" \
     "OH_SECRET_KEY=$(oh_user_secret_key "${user}")"
@@ -51,11 +101,18 @@ main() {
   log "Pulling ${OPENHANDS_IMAGE} (large image, first pull takes a while)"
   ensure_image "${OPENHANDS_IMAGE}"
   ensure_image "${HELPER_IMAGE}"
+  if is_true "${OPENHANDS_DOCKER}"; then
+    [[ -c /dev/net/tun ]] || die "/dev/net/tun is missing; the agents' rootless Docker cannot start (or set OPENHANDS_DOCKER=false)."
+    ensure_image "${OPENHANDS_DOCKER_IMAGE}"
+    OPENHANDS_DOCKER_APPARMOR_PROFILE="$(userns_apparmor_profile "${OPENHANDS_DOCKER_APPARMOR_PROFILE}" "OpenHands Docker")"
+  fi
 
   local user port idx active=" "
   while read -r user port; do
     idx="$(oh_user_index "${user}")"
     render_user "${user}" "${idx}"
+    migrate_legacy_layout "${user}"
+    if is_true "${OPENHANDS_DOCKER}"; then prepare_docker_volume "${user}"; fi
     oh_compose "${user}" up -d --remove-orphans
     active+="${user} "
   done < <(oh_users)
@@ -64,6 +121,7 @@ main() {
     idx="$(oh_user_index_get "${user}")"
     wait_healthy "${ONES_PREFIX}-openhands-${user}" 600
     verify_auth "${user}" "$(oh_local_port "${idx}")"
+    if is_true "${OPENHANDS_DOCKER}"; then wait_docker "${user}"; fi
     log "OpenHands ${user}: https://${OPENHANDS_DOMAIN}:${port}/"
   done < <(oh_users)
 
@@ -73,7 +131,8 @@ main() {
     u="${c#"${ONES_PREFIX}-openhands-"}"
     [[ "${active}" == *" ${u} "* ]] && continue
     log "OpenHands ${u}: no longer configured; stopping (data kept)."
-    if [[ -f "${RT_BASE}/${u}/compose.env" ]]; then oh_compose "${u}" down --remove-orphans; else docker rm -f "${c}" >/dev/null; fi
+    if [[ -f "${RT_BASE}/${u}/compose.env" ]]; then oh_compose "${u}" down --remove-orphans
+    else docker rm -f "${c}" "${c}.docker" "${c}.net" >/dev/null 2>&1 || true; fi
   done
 
   "${ONES_ROOT}/scripts/certificates/certs.sh" ensure "${OPENHANDS_DOMAIN}"

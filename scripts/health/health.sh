@@ -84,6 +84,13 @@ check_openhands() {
     [[ -n "${idx}" ]] || { bad "openhands ${user}: not deployed"; continue; }
     lp="$(oh_local_port "${idx}")"
     check_container "${ONES_PREFIX}-openhands-${user}"
+    if is_true "${OPENHANDS_DOCKER:-true}"; then
+      if docker exec "${ONES_PREFIX}-openhands-${user}" docker version >/dev/null 2>&1; then
+        ok "openhands ${user} private Docker daemon"
+      else
+        bad "openhands ${user} cannot reach its Docker daemon (${ONES_PREFIX}-openhands-${user}.docker)"
+      fi
+    fi
     code="$(http_code "http://127.0.0.1:${lp}/alive")"
     [[ "${code}" == 200 ]] && ok "openhands ${user} /alive" || bad "openhands ${user} /alive returned ${code}"
     code="$(http_code "http://127.0.0.1:${lp}/api/settings")"

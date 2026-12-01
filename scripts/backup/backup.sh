@@ -10,7 +10,8 @@
 #
 # Layout: ${BACKUP_DIR}/<component>/<YYYYmmddTHHMMSSZ>[-tag]/ with
 #   gitea:     db.dump (pg_dump -Fc), data.tar.gz, config.tar.gz
-#   openhands: users/<name>/{data,projects}.tar.gz
+#   openhands: users/<name>/{data,workspace,projects}.tar.gz (the agent's Docker
+#              image cache volume is not backed up)
 #   both:      server-config.tar.gz (settings, secrets, allowlists, state),
 #              manifest.env, SHA256SUMS
 # Directories are 0700 and files 0600 (they contain secrets).
@@ -131,6 +132,9 @@ backup_openhands() {
       docker stop -t 60 "${c}" >/dev/null
     fi
     volume_tar "${c}-data" "${dir}/users/${user}/data.tar.gz"
+    if docker volume inspect "${c}-workspace" >/dev/null 2>&1; then
+      volume_tar "${c}-workspace" "${dir}/users/${user}/workspace.tar.gz"
+    fi
     volume_tar "${c}-projects" "${dir}/users/${user}/projects.tar.gz"
     if [[ "${running}" == true ]] && is_true "${OPENHANDS_BACKUP_STOP_SERVICE}"; then
       docker start "${c}" >/dev/null
@@ -227,10 +231,17 @@ restore_openhands() {
     [[ -z "${only}" || "${only}" == "${user}" ]] || continue
     c="${ONES_PREFIX}-openhands-${user}"
     log "OpenHands ${user}: restoring"
-    docker stop -t 60 "${c}" >/dev/null 2>&1 || true
+    docker stop -t 60 "${c}.docker" "${c}" >/dev/null 2>&1 || true
     volume_restore "${c}-data" "${dir}/users/${user}/data.tar.gz"
+    if [[ -f "${dir}/users/${user}/workspace.tar.gz" ]]; then
+      volume_restore "${c}-workspace" "${dir}/users/${user}/workspace.tar.gz"
+    fi
     volume_restore "${c}-projects" "${dir}/users/${user}/projects.tar.gz"
-    if [[ "${NO_START}" != true ]] && docker inspect "${c}" >/dev/null 2>&1; then docker start "${c}" >/dev/null; wait_healthy "${c}" 600; fi
+    if [[ "${NO_START}" != true ]] && docker inspect "${c}" >/dev/null 2>&1; then
+      docker start "${c}" >/dev/null
+      if docker inspect "${c}.docker" >/dev/null 2>&1; then docker start "${c}.docker" >/dev/null; fi
+      wait_healthy "${c}" 600
+    fi
   done
 }
 

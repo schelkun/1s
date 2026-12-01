@@ -50,8 +50,44 @@ in the UI (Settings → Agent):
   - CPU, memory and PID limits
   - a private network, with egress to private ranges and host services blocked
 - `OPENHANDS_AGENT_SUDO=true` lets agents use `sudo` (for example `apt-get install`) inside their own container. This weakens the boundary. Prefer `pip install --user`, `npm` prefixes or `uv` without root.
-- The agent **cannot run Docker** in the default setup. Upstream only supports that with `--privileged`, which this repository does not do.
+- Docker for agents (`OPENHANDS_DOCKER=true`, default): see [Docker inside conversations](#docker-inside-conversations).
 - A container is not a VM. For hostile users or code, run a separate VM per user with its own Agent Server, which Canvas supports as a remote backend. You can also try gVisor through `/etc/1s/overrides/openhands.yml`. Upstream tests neither.
+
+## Docker inside conversations
+
+Each user gets a **private, rootless Docker daemon** in a sidecar container
+(`1s-openhands-<user>.docker`). The agent can use `docker build`, `docker run`
+and `docker compose` as usual. `DOCKER_HOST` is already set in its shell.
+
+- Containers the agent starts see the same paths as the agent:
+  `/home/openhands/workspace` (conversation working trees) and `/projects`. So
+  `docker run -v "$PWD":/src ...` works, and files those containers write stay
+  owned by the agent.
+- Published ports are reachable on `localhost` from the agent, for example
+  `docker run -p 8080:80 nginx` and then `curl localhost:8080`. They are not
+  published on the host.
+- Their outbound traffic goes through the user's network and passes the same
+  egress filter as the agent.
+- `--privileged` containers do not work (rootless limitation). That is
+  intended.
+- Images and containers persist in `1s-openhands-<user>-docker` across
+  restarts and deploys. This volume is not backed up, and it is not pruned
+  automatically. Ask the agent to run `docker system prune -af` if disk fills
+  up.
+- CPU, memory and PIDs of the agent's containers are limited by
+  `OPENHANDS_DOCKER_CPUS`, `OPENHANDS_DOCKER_MEMORY` and
+  `OPENHANDS_DOCKER_PIDS_LIMIT`, on top of the agent container's own limits.
+
+Layout of one user's instance:
+
+| Container | Role |
+|---|---|
+| `1s-openhands-<user>.net` | Holds the network namespace and the loopback port. Does nothing else. |
+| `1s-openhands-<user>` | Agent Canvas (hardened, see above). Joins `.net`. |
+| `1s-openhands-<user>.docker` | Rootless `dockerd`, socket shared with the agent only. Joins `.net`. |
+
+Because the network belongs to `.net`, the agent and its Docker daemon can
+restart independently.
 
 ## Gitea integration (optional)
 

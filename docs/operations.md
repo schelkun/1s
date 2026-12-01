@@ -95,7 +95,7 @@ scripts/macos/deploy.sh --target gitea --action rollback --restore-data   # + da
 ## Backups
 
 - **Gitea**: `pg_dump -Fc` (a consistent snapshot), the repositories and data volume, the Gitea configuration volume, and the server settings, secrets and allowlists.
-- **OpenHands**: for each user, the data and projects volumes. Each instance is stopped briefly for SQLite consistency (`OPENHANDS_BACKUP_STOP_SERVICE`).
+- **OpenHands**: for each user, the data, workspace and projects volumes (not the Docker image cache). Each instance is stopped briefly for SQLite consistency (`OPENHANDS_BACKUP_STOP_SERVICE`).
 - Each backup has a `manifest.env` (versions, release, key fingerprint) and `SHA256SUMS`, and is verified right after creation.
 - Stored under `/var/backups/1s/<component>/<timestamp>[-tag]` with modes 0700/0600. **Local only.** Copy them off the server yourself if needed.
 - Scheduled by `1s-backup-gitea.timer` and `1s-backup-openhands.timer` (`*_BACKUP_SCHEDULE`). Pruned after `*_BACKUP_RETENTION_DAYS`, always keeping `*_BACKUP_KEEP_MIN`.
@@ -153,7 +153,7 @@ To set a secret yourself instead of the generated one, put it in `.env` and run
 ## Logs
 
 ```bash
-docker logs --tail 100 1s-nginx | 1s-gitea | 1s-gitea-db | 1s-gitea-runner-1 | 1s-openhands-alice
+docker logs --tail 100 1s-nginx | 1s-gitea | 1s-gitea-db | 1s-gitea-runner-1 | 1s-openhands-alice | 1s-openhands-alice.docker
 sudo tail -f /var/log/1s/gateway.log
 journalctl -u 1s-certs.service -u 1s-backup-gitea.service
 ```

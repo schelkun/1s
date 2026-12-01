@@ -112,6 +112,12 @@ Empty values fall back to the defaults below. `${NAME}` means "same as NAME".
 | `OPENHANDS_PIDS_LIMIT` | int | no | `2048` | PID limit per user instance. |
 | `OPENHANDS_SUBNET_POOL` | cidr | no | `10.204.0.0/16` | /16 pool; user #N gets <pool>.N.0/24. |
 | `OPENHANDS_AGENT_SUDO` | bool | no | `false` | Allow the agent to use sudo inside its container (disables no-new-privileges and restores default capabilities). Keep false unless agents must apt-get install. |
+| `OPENHANDS_DOCKER` | bool | no | `true` | Give each agent a private rootless Docker daemon in a sidecar container (docker build/run/compose). Never the host daemon; the agent container stays hardened. |
+| `OPENHANDS_DOCKER_IMAGE` | image | no | `docker:29.9.3-dind-rootless` | Pinned rootless Docker-in-Docker image for the agent's Docker sidecar. |
+| `OPENHANDS_DOCKER_CPUS` | cpus | no | `2` | CPU limit of each user's Docker sidecar (shared by the agent's containers). |
+| `OPENHANDS_DOCKER_MEMORY` | size | no | `4g` | Memory limit of each user's Docker sidecar (shared by the agent's containers). |
+| `OPENHANDS_DOCKER_PIDS_LIMIT` | int | no | `4096` | PID limit of each user's Docker sidecar. |
+| `OPENHANDS_DOCKER_APPARMOR_PROFILE` | string | no | `1s-rootless-dind` | AppArmor profile for the Docker sidecar (installed by bootstrap; allows user namespaces on Ubuntu 24.04). Use unconfined only on hosts without AppArmor. |
 | `OPENHANDS_BLOCK_PRIVATE_EGRESS` | bool | no | `true` | Block agent traffic to private, link-local and metadata addresses and to host services. |
 | `OPENHANDS_ALLOW_GITEA` | bool | no | `false` | Allow agent instances to reach Gitea over HTTPS and Git-over-SSH (adds the OpenHands pool to the Gitea allowlists). |
 | `OPENHANDS_MAX_BODY_SIZE` | size | no | `100m` | Nginx client_max_body_size for OpenHands uploads. |

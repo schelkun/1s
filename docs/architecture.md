@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | shared | `1s-nginx` | host network | none (config under `/etc/1s`) | `/etc/1s/secrets/shared.env` |
 | gitea | `1s-gitea`, `1s-gitea-runner-N` | `1s-gitea-frontend` (10.202.0.0/24), `1s-gitea-backend` (internal), `1s-gitea-runner-N` (10.203.N.0/24) | `1s-gitea-{db,data,config}`, `1s-gitea-runner-N-{data,docker}` | `/etc/1s/secrets/gitea.env` |
-| openhands | `1s-openhands-<user>` | `1s-openhands-<user>` (10.204.N.0/24) | `1s-openhands-<user>-{data,projects}` | `/etc/1s/secrets/openhands.env` |
+| openhands | `1s-openhands-<user>` | `1s-openhands-<user>` (10.204.N.0/24) | `1s-openhands-<user>-{data,workspace,projects,docker}` | `/etc/1s/secrets/openhands.env` |
 
 Deploying a component writes only that component's files under `/etc/1s`.
 It starts or updates only that component's containers and gracefully reloads
@@ -138,13 +138,15 @@ the Automation Server and an ingress. Upstream it is a **single-user**
 product: one shared API key per backend, with no accounts or roles. Real multi-user
 isolation therefore means **one instance per user**:
 
-- its own container, network, data and projects volumes, and resource limits
+- its own containers (agent, network holder, optional rootless Docker sidecar), network, volumes and resource limits
 - its own **API key**, derived from `OPENHANDS_API_MASTER_KEY` with HMAC-SHA256, and its own **encryption key** (`OH_SECRET_KEY`)
 - its own origin (`https://domain:<port>`), so browser storage such as API keys cannot leak between users
 
 Each agent runs as the unprivileged `openhands` user with `cap_drop: ALL` and
 `no-new-privileges`. The image ships passwordless sudo, and these settings make it
-unusable. There is no host Docker socket. Private, link-local and metadata egress is
+unusable. There is no host Docker socket. With `OPENHANDS_DOCKER=true` the agent
+talks to its own rootless Docker daemon in a sidecar container (see
+[openhands.md](openhands.md#docker-inside-conversations)). Private, link-local and metadata egress is
 blocked (`OPENHANDS_BLOCK_PRIVATE_EGRESS`), and so is access to host services,
 other users' containers and Gitea (unless `OPENHANDS_ALLOW_GITEA`).
 

@@ -33,18 +33,8 @@ existing_indices() {
 }
 
 apparmor_profile() {
-  local p="${GITEA_RUNNER_APPARMOR_PROFILE}"
   [[ "${GITEA_RUNNER_ISOLATION}" == rootless ]] || { echo unconfined; return; }
-  [[ "${p}" == unconfined ]] && { echo unconfined; return; }
-  if [[ ! -d /sys/kernel/security/apparmor ]]; then
-    warn "AppArmor is not active on this host; using apparmor=unconfined for runners." ; echo unconfined; return
-  fi
-  if grep -q "^${p} " /sys/kernel/security/apparmor/profiles 2>/dev/null; then echo "${p}"; return; fi
-  if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" == 1 ]]; then
-    die "AppArmor profile ${p} is not loaded, but this kernel restricts user namespaces. Re-run scripts/server/bootstrap.sh."
-  fi
-  warn "AppArmor profile ${p} not loaded; user namespaces are unrestricted here, using unconfined."
-  echo unconfined
+  userns_apparmor_profile "${GITEA_RUNNER_APPARMOR_PROFILE}" runners
 }
 
 job_docker_host() { if is_true "${GITEA_RUNNER_JOB_DOCKER}"; then echo '""'; else echo '"-"'; fi; }

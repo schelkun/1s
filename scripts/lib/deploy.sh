@@ -139,6 +139,22 @@ EOF
 # compose_cmd DIR ENVFILE [extra -f files...] -- ARGS
 # An operator-maintained overlay ${ONES_ETC}/overrides/<dirname>.yml (e.g.
 # overrides/gitea.yml) is appended automatically when present.
+# AppArmor profile for a rootless Docker-in-Docker container: PROFILE when it
+# is loaded, "unconfined" when the host does not need it, die otherwise.
+userns_apparmor_profile() { # PROFILE WHAT
+  local p="$1" what="$2"
+  [[ "${p}" == unconfined ]] && { echo unconfined; return; }
+  if [[ ! -d /sys/kernel/security/apparmor ]]; then
+    warn "AppArmor is not active on this host; using apparmor=unconfined for ${what}." ; echo unconfined; return
+  fi
+  if grep -q "^${p} " /sys/kernel/security/apparmor/profiles 2>/dev/null; then echo "${p}"; return; fi
+  if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" == 1 ]]; then
+    die "AppArmor profile ${p} is not loaded, but this kernel restricts user namespaces. Re-run scripts/server/bootstrap.sh."
+  fi
+  warn "AppArmor profile ${p} not loaded; user namespaces are unrestricted here, using unconfined for ${what}."
+  echo unconfined
+}
+
 compose_cmd() {
   local dir="$1" envf="$2"; shift 2
   local files=(-f "${dir}/compose.yml")
